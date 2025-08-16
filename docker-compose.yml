@@ -1,0 +1,9 @@
+# D:\Project\docker-compose.yml (The Real Final Version)
+
+services:
+  file-sharing-app:
+    build: .
+    ports:
+      - "7070:7070"
+    volumes:
+      - ./data:/app/uploads

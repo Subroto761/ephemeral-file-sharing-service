@@ -2,100 +2,77 @@ package com.example.filesharing;
 
 import io.javalin.http.Context;
 import io.javalin.http.UploadedFile;
-import java.io.FileInputStream;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.UUID;
+import java.util.Optional;
 
+/** HTTP handlers. Business rules live in {@link FileStore}; this class only speaks HTTP. */
 public class FileHandler {
 
-    public static void upload(Context ctx) throws Exception {
-        UploadedFile uploadedFile = ctx.uploadedFile("file");
-        if (uploadedFile == null) {
-            ctx.status(400).result("No file uploaded");
+    private final FileStore store;
+
+    public FileHandler(FileStore store) {
+        this.store = store;
+    }
+
+    public void upload(Context ctx) throws Exception {
+        UploadedFile file = ctx.uploadedFile("file");
+        if (file == null) {
+            ctx.status(400).result("No file uploaded. Send multipart/form-data with a 'file' field.");
             return;
         }
 
-        String id = UUID.randomUUID().toString();
-        Path destPath = Path.of(MainApp.UPLOAD_DIR, id);
-
-        try (InputStream inputStream = uploadedFile.content()) {
-            Files.copy(inputStream, destPath, StandardCopyOption.REPLACE_EXISTING);
+        FileMetadata meta;
+        try (InputStream in = file.content()) {
+            meta = store.save(file.filename(), in);
         }
 
-        Instant expiration = Instant.now().plus(24, ChronoUnit.HOURS);
-        FileMetadata metadata = new FileMetadata(id, uploadedFile.filename(), expiration, 1);
-        MainApp.fileStore.put(id, metadata);
-
-        String viewUrl = ctx.scheme() + "://" + ctx.host() + "/view/" + id;
-        ctx.status(201).json("{\"url\": \"" + viewUrl + "\"}");
+        String url = ctx.scheme() + "://" + ctx.host() + "/view/" + meta.id();
+        ctx.status(201)
+                .contentType("application/json")
+                .result("{\"url\":\"" + url + "\",\"expiresAt\":\"" + meta.expiresAt() + "\"}");
     }
 
-    public static void view(Context ctx) {
-        String id = ctx.pathParam("id");
-        FileMetadata metadata = MainApp.fileStore.get(id);
-
-        if (metadata == null || isExpired(metadata)) {
-            if (metadata != null) deleteFileAndMeta(metadata);
+    /** Confirmation page, so link-preview bots in chat apps don't burn the one-time download. */
+    public void view(Context ctx) {
+        Optional<FileMetadata> meta = store.peek(ctx.pathParam("id"));
+        if (meta.isEmpty()) {
             ctx.status(404).result("File not found or has expired.");
             return;
         }
 
-        String html = "<html><body>"
-            + "<h1>Download Confirmation</h1>"
-            + "<p>File: " + metadata.originalFilename + "</p>"
-            + "<p><b>This file will be deleted after you download it.</b></p>"
-            + "<a href='/confirm-download/" + id + "'><button>Download Now</button></a>"
-            + "</body></html>";
-        ctx.html(html);
+        String name = escapeHtml(meta.get().originalFilename());
+        ctx.html("""
+                <!doctype html>
+                <html><body style="font-family:sans-serif;max-width:32rem;margin:4rem auto">
+                <h1>Download file</h1>
+                <p>File: <b>%s</b></p>
+                <p>This file is deleted as soon as you download it.</p>
+                <a href="/download/%s"><button>Download now</button></a>
+                </body></html>
+                """.formatted(name, meta.get().id()));
     }
 
-    public static void confirmAndDownload(Context ctx) throws Exception {
-        String id = ctx.pathParam("id");
-        FileMetadata metadata = MainApp.fileStore.get(id);
-
-        if (metadata == null || isExpired(metadata)) {
-            if (metadata != null) deleteFileAndMeta(metadata);
+    public void download(Context ctx) throws Exception {
+        Optional<FileStore.Claimed> claimed = store.claim(ctx.pathParam("id"));
+        if (claimed.isEmpty()) {
             ctx.status(404).result("File not found or has expired.");
             return;
         }
 
-        Path filePath = Path.of(MainApp.UPLOAD_DIR, metadata.id);
-        if (!Files.exists(filePath)) {
-            ctx.status(404).result("File not found on server.");
-            return;
-        }
-
-        ctx.header("Content-Disposition", "attachment; filename=\"" + metadata.originalFilename + "\"");
-        try (InputStream fileStream = new FileInputStream(filePath.toFile())) {
-            ctx.result(fileStream);
-        }
-
-        deleteFileAndMeta(metadata);
+        String name = safeHeaderFilename(claimed.get().meta().originalFilename());
+        ctx.header("Content-Disposition", "attachment; filename=\"" + name + "\"")
+                .contentType("application/octet-stream")
+                .result(claimed.get().bytes());
     }
 
-    public static void cleanupExpiredFiles() {
-        System.out.println("Running hourly cleanup task...");
-        MainApp.fileStore.values().stream()
-            .filter(FileHandler::isExpired)
-            .forEach(FileHandler::deleteFileAndMeta);
+    static String escapeHtml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
-    private static boolean isExpired(FileMetadata metadata) {
-        return Instant.now().isAfter(metadata.expiresAt) || metadata.downloadLimit <= 0;
-    }
-
-    private static void deleteFileAndMeta(FileMetadata metadata) {
-        System.out.println("Deleting file: " + metadata.originalFilename);
-        try {
-            Files.deleteIfExists(Path.of(MainApp.UPLOAD_DIR, metadata.id));
-            MainApp.fileStore.remove(metadata.id);
-        } catch (Exception e) {
-            System.err.println("Error deleting file " + metadata.id + ": " + e.getMessage());
-        }
+    /** Strips characters that could break out of the Content-Disposition header. */
+    static String safeHeaderFilename(String s) {
+        String cleaned = s.replaceAll("[\\r\\n\"\\\\]", "_");
+        return cleaned.isBlank() ? "download" : cleaned;
     }
 }

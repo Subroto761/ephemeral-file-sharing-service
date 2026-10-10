@@ -2,16 +2,10 @@ package com.example.filesharing;
 
 import java.time.Instant;
 
-public class FileMetadata {
-    final String id;
-    final String originalFilename;
-    final Instant expiresAt;
-    int downloadLimit;
+/** What the service remembers about an uploaded file. The bytes live on disk under {@code id}. */
+public record FileMetadata(String id, String originalFilename, Instant expiresAt) {
 
-    public FileMetadata(String id, String originalFilename, Instant expiresAt, int downloadLimit) {
-        this.id = id;
-        this.originalFilename = originalFilename;
-        this.expiresAt = expiresAt;
-        this.downloadLimit = downloadLimit;
+    public boolean isExpired(Instant now) {
+        return now.isAfter(expiresAt);
     }
 }

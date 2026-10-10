@@ -1,23 +1,20 @@
-# D:\Project\Dockerfile (I Swear This Is The One)
-
-# Stage 1: Build the app
+# ---- Build stage: compile and package a single runnable JAR ----
 FROM maven:3.9-eclipse-temurin-17 AS build
-WORKDIR /app
-COPY . .
-RUN mvn clean package
+WORKDIR /src
+# Download dependencies first so they are cached between builds
+COPY pom.xml .
+RUN mvn -B -q dependency:go-offline
+COPY src ./src
+RUN mvn -B -q package -DskipTests
 
-# Stage 2: Run the app
+# ---- Runtime stage: small JRE image, non-root user ----
 FROM eclipse-temurin:17-jre-jammy
 WORKDIR /app
+RUN groupadd -r app && useradd --no-log-init -r -g app app \
+    && mkdir -p /app/uploads && chown app:app /app/uploads
+COPY --from=build --chown=app:app /src/target/filesharing.jar app.jar
+USER app
 
-# Create a non-root user
-RUN groupadd -r appuser && useradd --no-log-init -r -g appuser appuser
-
-# Copy the JAR with the CORRECT name and set ownership
-COPY --from=build --chown=appuser:appuser /app/target/filesharing-1.0-SNAPSHOT.jar app.jar
-
-# Switch to the non-root user
-USER appuser
-
+ENV PORT=7070 UPLOAD_DIR=/app/uploads FILE_TTL_HOURS=24 MAX_UPLOAD_MB=100
 EXPOSE 7070
 CMD ["java", "-jar", "app.jar"]

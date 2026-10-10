@@ -1,9 +1,14 @@
-# D:\Project\docker-compose.yml (The Real Final Version)
-
 services:
-  file-sharing-app:
+  file-sharing:
     build: .
     ports:
       - "7070:7070"
+    environment:
+      FILE_TTL_HOURS: "24"
+      MAX_UPLOAD_MB: "100"
     volumes:
-      - ./data:/app/uploads
+      - uploads:/app/uploads
+    restart: unless-stopped
+
+volumes:
+  uploads:

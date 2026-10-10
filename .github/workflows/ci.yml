@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Build and run tests
+        run: mvn -B verify
+
+      - name: Build Docker image
+        run: docker build -t ephemeral-file-sharing:ci .
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name app -p 7070:7070 ephemeral-file-sharing:ci
+          for i in $(seq 1 20); do curl -fs localhost:7070/health && break; sleep 1; done
+          echo "hello" > sample.txt
+          url=$(curl -fs -F "file=@sample.txt" localhost:7070/upload | sed -E 's/.*"url":"([^"]+)".*/\1/')
+          id=${url##*/}
+          test "$(curl -fs localhost:7070/download/$id)" = "hello"
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:7070/download/$id)" = "404"
+          docker logs app

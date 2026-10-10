@@ -1,32 +1,57 @@
 package com.example.filesharing;
 
 import io.javalin.Javalin;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * Entry point. All settings come from environment variables so the same
+ * image runs locally, in Docker Compose, or on a container platform.
+ *
+ *   PORT              HTTP port (default 7070)
+ *   UPLOAD_DIR        where files are stored (default ./uploads)
+ *   FILE_TTL_HOURS    hours before an unclaimed file expires (default 24)
+ *   MAX_UPLOAD_MB     maximum upload size in MB (default 100)
+ */
 public class MainApp {
-    public static final Map<String, FileMetadata> fileStore = new ConcurrentHashMap<>();
-    public static final String UPLOAD_DIR = "/app/uploads";
 
-    public static void main(String[] args) {
-        startCleanupScheduler();
-        Javalin app = Javalin.create(config -> {
-            config.http.maxRequestSize = 100_000_000; 
-        }).start(7070);
+    public static void main(String[] args) throws Exception {
+        int port = intEnv("PORT", 7070);
+        Path uploadDir = Path.of(env("UPLOAD_DIR", "uploads"));
+        Duration ttl = Duration.ofHours(intEnv("FILE_TTL_HOURS", 24));
+        long maxBytes = intEnv("MAX_UPLOAD_MB", 100) * 1_000_000L;
 
-        System.out.println("Server started on port 7070.");
-        System.out.println("Upload files to http://localhost:7070/upload");
+        Files.createDirectories(uploadDir);
+        FileStore store = new FileStore(uploadDir, ttl);
 
-        app.post("/upload", FileHandler::upload);
-        app.get("/view/{id}", FileHandler::view);
-        app.get("/confirm-download/{id}", FileHandler::confirmAndDownload);
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleAtFixedRate(store::purgeExpired, 1, 1, TimeUnit.HOURS);
+
+        createApp(store, maxBytes).start(port);
     }
 
-    private static void startCleanupScheduler() {
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleAtFixedRate(FileHandler::cleanupExpiredFiles, 1, 1, TimeUnit.HOURS);
+    /** Builds the Javalin app without starting it, so tests can run it on any port. */
+    public static Javalin createApp(FileStore store, long maxUploadBytes) {
+        FileHandler handler = new FileHandler(store);
+        Javalin app = Javalin.create(config -> config.http.maxRequestSize = maxUploadBytes);
+
+        app.get("/health", ctx -> ctx.result("ok"));
+        app.post("/upload", handler::upload);
+        app.get("/view/{id}", handler::view);
+        app.get("/download/{id}", handler::download);
+        return app;
+    }
+
+    private static String env(String key, String fallback) {
+        String value = System.getenv(key);
+        return value == null || value.isBlank() ? fallback : value;
+    }
+
+    private static int intEnv(String key, int fallback) {
+        return Integer.parseInt(env(key, String.valueOf(fallback)));
     }
 }
